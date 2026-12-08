@@ -1315,6 +1315,7 @@ ENV_FAIL_ON_EXTRACTION_ERRORS = "HINDSIGHT_API_FAIL_ON_EXTRACTION_ERRORS"
 
 # LLM request tracing settings
 ENV_LLM_TRACE_ENABLED = "HINDSIGHT_API_LLM_TRACE_ENABLED"
+ENV_LLM_TRACE_DETAIL = "HINDSIGHT_API_LLM_TRACE_DETAIL"
 ENV_LLM_TRACE_SCOPES = "HINDSIGHT_API_LLM_TRACE_SCOPES"
 ENV_LLM_TRACE_EXCLUDE_SCOPES = "HINDSIGHT_API_LLM_TRACE_EXCLUDE_SCOPES"
 ENV_LLM_TRACE_RETENTION_DAYS = "HINDSIGHT_API_LLM_TRACE_RETENTION_DAYS"
@@ -2522,6 +2523,7 @@ DEFAULT_FAIL_ON_EXTRACTION_ERRORS = (
 
 # LLM request tracing defaults
 DEFAULT_LLM_TRACE_ENABLED = True  # Enabled by default
+DEFAULT_LLM_TRACE_DETAIL = "full"
 DEFAULT_LLM_TRACE_SCOPES = ""  # Empty = trace all call scopes
 DEFAULT_LLM_TRACE_EXCLUDE_SCOPES = ""  # Empty = exclude nothing
 DEFAULT_LLM_TRACE_RETENTION_DAYS = 1  # Retain trace rows for 1 day by default
@@ -4364,6 +4366,7 @@ class HindsightConfig:
 
     # LLM request tracing configuration (static - server-level only)
     llm_trace_enabled: bool  # Master switch for per-bank LLM request tracing
+    llm_trace_detail: str  # "full" or "metadata"
     llm_trace_scopes: list[str]  # Allowlist of call scopes to trace (empty = all)
     llm_trace_exclude_scopes: list[str]  # Call scopes never traced; wins over the allowlist
     llm_trace_retention_days: int  # -1 = keep forever, >0 = delete after N days
@@ -4919,6 +4922,9 @@ class HindsightConfig:
 
     def validate(self) -> None:
         """Validate configuration values and raise errors for invalid combinations."""
+        if self.llm_trace_detail not in {"full", "metadata"}:
+            raise ValueError(f"{ENV_LLM_TRACE_DETAIL} must be 'full' or 'metadata'")
+
         for operation in DECISION_MODEL_OPERATIONS:
             self.decision_model_config(operation)  # raises on an unknown provider or a missing key
         if self.kb_reranker_url and not self.kb_reranker_model:
@@ -6488,6 +6494,7 @@ class HindsightConfig:
             == "true",
             # LLM request tracing configuration (static, server-level only)
             llm_trace_enabled=os.getenv(ENV_LLM_TRACE_ENABLED, str(DEFAULT_LLM_TRACE_ENABLED)).lower() == "true",
+            llm_trace_detail=os.getenv(ENV_LLM_TRACE_DETAIL, DEFAULT_LLM_TRACE_DETAIL).strip().lower(),
             llm_trace_scopes=[
                 s.strip() for s in os.getenv(ENV_LLM_TRACE_SCOPES, DEFAULT_LLM_TRACE_SCOPES).split(",") if s.strip()
             ],

@@ -24,6 +24,7 @@ from pydantic import BaseModel, ValidationError
 
 from hindsight_api import tracing
 from hindsight_api.api import create_app
+from hindsight_api.config import ENV_LLM_TRACE_DETAIL, HindsightConfig
 from hindsight_api.engine import llm_trace
 from hindsight_api.engine.db.base import DatabaseBackend
 from hindsight_api.engine.llm_trace import (
@@ -118,17 +119,76 @@ def test_recorder_disabled_on_oracle_backend(monkeypatch):
 class _CapturingRecorder(LLMTraceRecorder):
     """Captures records synchronously instead of writing to the DB."""
 
-    def __init__(self, enabled=True, allowed=None):
+    def __init__(self, enabled=True, allowed=None, *, include_payloads: bool = True):
         super().__init__(
             pool_getter=lambda: None,
             schema_getter=lambda: "public",
             enabled=enabled,
             allowed_scopes=allowed or [],
+            include_payloads=include_payloads,
         )
         self.records: list[LLMRequestRecord] = []
 
     def _record_fire_and_forget(self, record: LLMRequestRecord) -> None:
         self.records.append(record)
+
+
+def test_llm_trace_detail_defaults_to_full_and_validates_the_setting(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv(ENV_LLM_TRACE_DETAIL, raising=False)
+    assert HindsightConfig.from_env().llm_trace_detail == "full"
+    monkeypatch.setenv(ENV_LLM_TRACE_DETAIL, "metadata")
+    assert HindsightConfig.from_env().llm_trace_detail == "metadata"
+    monkeypatch.setenv(ENV_LLM_TRACE_DETAIL, "metdata")
+    with pytest.raises(ValueError, match=ENV_LLM_TRACE_DETAIL):
+        HindsightConfig.from_env()
+
+
+@pytest.mark.parametrize("structured_input", [None, {"query": "synthetic structured input"}])
+@pytest.mark.parametrize("error", [None, ValueError("synthetic provider message")])
+def test_metadata_only_trace_drops_content_before_buffering(
+    structured_input: dict[str, str] | None, error: Exception | None
+):
+    recorder = _CapturingRecorder(include_payloads=False)
+    context = llm_trace.new_trace_context("test-bank", "retain", {"description": "synthetic operation context"})
+    trace_token = llm_trace.set_trace_context(context)
+    call_token = llm_trace.set_call_metadata({"document_id": "test-document", "note": "synthetic per-call context"})
+    request_token = llm_trace.set_request_context({"instructions": "synthetic request parameter"})
+    try:
+        with llm_trace.background_operation("test-operation"):
+            recorder.record_llm_call(
+                provider="mock",
+                model="mock-model",
+                scope="retain_extract_facts",
+                messages=[{"role": "user", "content": "synthetic prompt"}],
+                structured_input=structured_input,
+                response_content="synthetic completion",
+                tool_calls=[{"name": "synthetic-tool", "arguments": "synthetic arguments"}],
+                finish_reason="synthetic provider finish reason",
+                input_count=1,
+                input_tokens=12,
+                output_tokens=3,
+                cached_tokens=2,
+                thoughts_tokens=1,
+                duration=0.25,
+                error=error,
+            )
+    finally:
+        llm_trace.reset_request_context(request_token)
+        llm_trace.reset_call_metadata(call_token)
+        llm_trace.reset_trace_context(trace_token)
+
+    [record] = recorder.records
+    assert record.input is None and record.output is None
+    assert record.status == ("error" if error else "success")
+    assert record.error == ("ValueError" if error else None)
+    assert record.llm_info == {"input_count": 1}
+    assert record.metadata == {"document_id": "test-document", "operation_id": "test-operation"}
+    assert record.provider == "mock" and record.model == "mock-model"
+    assert record.trace_id == context.trace_id and record.parent_span_id == context.operation_span_id
+    assert record.operation == "retain" and record.bank_id == "test-bank"
+    assert record.input_tokens == 12 and record.output_tokens == 3 and record.total_tokens == 15
+    assert record.cached_tokens == 2 and record.thoughts_tokens == 1
+    assert (record.ended_at - record.started_at).total_seconds() == 0.25
 
 
 def test_record_llm_call_success_with_context_and_tokens():
